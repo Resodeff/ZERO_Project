@@ -10,7 +10,6 @@ from brain.tts_edge import generate_edge_audio_to_path, tts_text_is_valid
 
 logger = logging.getLogger(__name__)
 
-
 def detect_language(text):
     try:
         lang = detect(text)
@@ -19,7 +18,6 @@ def detect_language(text):
         return "en"
     except Exception:
         return "vi"
-
 
 def speech_to_text(audio_bytes):
     r = sr.Recognizer()
@@ -36,13 +34,11 @@ def speech_to_text(audio_bytes):
             st.error("Lỗi kết nối Google Speech API")
             return ""
 
-
 def _streamlit_tts_error_toast() -> None:
     try:
         st.toast("Không thể phát âm thanh", icon="🔇")
     except Exception:
         st.caption("🔇 Không thể phát âm thanh")
-
 
 def _run_coroutine_for_streamlit(coro):
     """
@@ -60,9 +56,7 @@ def _run_coroutine_for_streamlit(coro):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(lambda: asyncio.run(coro)).result()
 
-
-def text_to_speech(text) -> bytes or None:  # 🚀 ĐỔI KIỂU TRẢ VỀ ĐỂ TRẢ DATA VỀ CHO APP.PY
-    # --- Debug đầu vào (terminal) ---
+def text_to_speech(text) -> bytes or None:
     raw = "" if text is None else str(text)
     print(f"Text to TTS: '{raw}'")
     print(f"[TTS] len(raw)={len(raw)}, len(strip)={len(raw.strip())}, type={type(text).__name__}")
@@ -110,14 +104,12 @@ def text_to_speech(text) -> bytes or None:  # 🚀 ĐỔI KIỂU TRẢ VỀ Đ�
             _streamlit_tts_error_toast()
             return None
 
-        # 🧠 Đọc trực tiếp file thành bytes nạp vào RAM
         with open(audio_file, "rb") as f:
             audio_bytes = f.read()
 
-        # 🧹 DỌN RÁC VẬT LÝ NGAY TRÊN Ổ CỨNG AN TOÀN
         try:
             os.remove(audio_file)
-            print(f"[TTS] 🛡️ Đã dọn dẹp file tạm vật lý thành công: {audio_file}")
+            print(f"[TTS] Đã dọn dẹp file tạm vật lý thành công: {audio_file}")
         except OSError as oe:
             logger.debug("Could not remove temp TTS file: %s", oe)
 

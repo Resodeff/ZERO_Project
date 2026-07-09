@@ -17,10 +17,21 @@ def classify_intent(prompt):
         "youtube"
     ]
 
+    memory_keywords = [
+        "trong file", "tài liệu vừa", "file vừa nạp", "file tôi gửi",
+        "tóm tắt file", "tóm tắt tài liệu", "nội dung file", "nội dung tài liệu",
+        "vừa học", "vừa upload", "vừa nộp"
+    ]
+
     for word in action_keywords:
         if word in prompt_lower:
             print(f"tìm thấy từ khóa '{word}' -> ACTION")
             return "ACTION"
+
+    for word in memory_keywords:
+        if word in prompt_lower:
+            print(f"tìm thấy từ khóa '{word}' -> MEMORY")
+            return "MEMORY"
 
     system_prompt = """
     You are an advanced Intent Classification Router for the ZERO AI project.
@@ -32,6 +43,7 @@ def classify_intent(prompt):
     - The user asks about themselves (e.g., "tôi tên là gì", "tôi là ai", "nhà tôi ở đâu", "bạn nhớ gì về tôi").
     - The user refers to previous conversations or past events (e.g., "hôm qua tôi nói gì", "chúng ta đã bàn về cái gì").
     - The user explicitly commands you to remember something (e.g., "hãy nhớ tên tôi là...", "lưu lại thông tin này nhé").
+    - The user asks about the content of a document, file, or PDF they previously uploaded/taught to the assistant (e.g., "trong file đó có gì", "tài liệu vừa nạp nói về cái gì", "tóm tắt file tôi vừa gửi", "nội dung tài liệu là gì").
     3. "CHAT": Used for casual conversations, emotional bonding, greeting, chitchat, coding requests, philosophical discussions, or general logic that does not require external data or memory retrieval.
 
     OUTPUT FORMAT:
