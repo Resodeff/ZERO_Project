@@ -20,7 +20,8 @@ def classify_intent(prompt):
     memory_keywords = [
         "trong file", "tài liệu vừa", "file vừa nạp", "file tôi gửi",
         "tóm tắt file", "tóm tắt tài liệu", "nội dung file", "nội dung tài liệu",
-        "vừa học", "vừa upload", "vừa nộp"
+        "vừa học", "vừa upload", "vừa nộp", "bức ảnh đó", "ảnh vừa gửi", "ảnh tôi vừa gửi",
+        "hãy nhớ", "lưu lại", "ghi nhớ", "nhớ giúp"
     ]
 
     for word in action_keywords:
