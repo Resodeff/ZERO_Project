@@ -1,3 +1,4 @@
+import base64
 import debug_zero
 import streamlit as st
 import logging
@@ -61,7 +62,7 @@ def _password_entered():
 if not check_password():
     st.stop()
 
-audio_input, uploaded_image = render_sidebar(selected_model, vector_db)
+audio_input = render_sidebar(selected_model, vector_db)
 
 @st.cache_resource
 def get_model(model_name):
@@ -92,7 +93,7 @@ prompt = ChatPromptTemplate.from_messages([
     (
         "user",
         """Retrieved Context:
-        ---------------------
+        --------------------- 
         {context}
         ---------------------
         User Question: {input}
@@ -113,26 +114,48 @@ st.session_state.messages = trim_streamlit_messages(st.session_state.messages)
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
+        if msg.get("image_b64"):
+            st.image(base64.b64decode(msg["image_b64"]))
         st.write(msg["content"])
 
-user_final_input = None
+prompt_data = st.chat_input(
+    "Trò chuyện với Aley, hoặc đính kèm ảnh...",
+    accept_file=True,
+    file_type=["jpg", "jpeg", "png"],
+)
 
-if user_input := st.chat_input("Trò chuyện với Aley..."):
-    user_final_input = user_input
-    st.session_state.messages.append({"role": "user", "content": user_final_input})
+if prompt_data:
+    user_text = (prompt_data.text or "").strip()
+    attached_files = prompt_data["files"] if prompt_data["files"] else []
+
+    image_b64 = None
+    if attached_files:
+        image_bytes = attached_files[0].getvalue()
+        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+        if not user_text:
+            user_text = "Hãy mô tả và nhận xét về bức ảnh này giúp tôi"
+
+    new_msg = {"role": "user", "content": user_text}
+    if image_b64:
+        new_msg["image_b64"] = image_b64
+
+    st.session_state.messages.append(new_msg)
     st.rerun()
 
 if audio_input and audio_input["bytes"]:
     speech_text = speech_to_text(audio_input["bytes"])
     if speech_text:
-        user_final_input = speech_text
-        st.session_state.messages.append({"role": "user", "content": user_final_input})
+        st.session_state.messages.append({"role": "user", "content": speech_text})
         st.rerun()
 
 if st.session_state.messages[-1]["role"] == "user":
+    last_msg = st.session_state.messages[-1]
+    image_bytes = (
+        base64.b64decode(last_msg["image_b64"]) if last_msg.get("image_b64") else None
+    )
     process_ai_response(
-        st.session_state.messages[-1]["content"],
-        uploaded_image,
+        last_msg["content"],
+        image_bytes,
         chain,
         vector_db,
     )
