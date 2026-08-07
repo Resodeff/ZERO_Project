@@ -25,6 +25,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 		"""
 	)
 
+	existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+	if "image_b64" not in existing_cols:
+		conn.execute("ALTER TABLE messages ADD COLUMN image_b64 TEXT")
+		conn.commit()
+
 def _trim_to_cap(conn: sqlite3.Connection, cap: int) -> None:
 	row = conn.execute("SELECT COUNT(*) FROM messages").fetchone()
 	n = row[0] if row else 0
@@ -41,20 +46,23 @@ def _trim_to_cap(conn: sqlite3.Connection, cap: int) -> None:
 	)
 	conn.commit()
 
-def append_chat_exchange(user_text: str, assistant_text: str) -> None:
-	"""Ghi một lượt user + assistant, sau đó cắt bớt tin cũ nhất nếu vượt cap."""
+def append_chat_exchange(user_text: str, assistant_text: str, image_b64: Optional[str] = None) -> None:
+	"""Ghi một lượt user + assistant, sau đó cắt bớt tin cũ nhất nếu vượt cap.
+	image_b64: ảnh (nếu có) gắn với lượt hỏi của user, để khi F5/load lại
+	trang, ảnh vẫn hiển thị đúng thay vì chỉ còn lại phần chữ.
+	"""
 	_DATA_DIR.mkdir(parents=True, exist_ok=True)
 	now = time.time()
 	conn = sqlite3.connect(str(CHAT_DB_PATH))
 	try:
 		_ensure_schema(conn)
 		conn.execute(
-			"INSERT INTO messages (role, content, ts) VALUES (?, ?, ?)",
-			("user", user_text, now),
+			"INSERT INTO messages (role, content, ts, image_b64) VALUES (?, ?, ?, ?)",
+			("user", user_text, now, image_b64),
 		)
 		conn.execute(
-			"INSERT INTO messages (role, content, ts) VALUES (?, ?, ?)",
-			("assistant", assistant_text, now),
+			"INSERT INTO messages (role, content, ts, image_b64) VALUES (?, ?, ?, ?)",
+			("assistant", assistant_text, now, None),
 		)
 		conn.commit()
 		_trim_to_cap(conn, MAX_STORED_MESSAGES)
@@ -110,13 +118,19 @@ def load_ui_messages() -> List[dict]:
 		# Lấy tối đa số lượng tin nhắn hiển thị trên UI
 		rows = conn.execute(
 			"""
-			SELECT role, content FROM messages
+			SELECT role, content, image_b64 FROM messages
 			ORDER BY id DESC LIMIT ?
 			""",
 			(MAX_UI_MESSAGES,),
 		).fetchall()
 	finally:
 		conn.close()
-	
+
 	rows = list(reversed(rows))
-	return [{"role": role, "content": content} for role, content in rows]
+	messages = []
+	for role, content, image_b64 in rows:
+		msg = {"role": role, "content": content}
+		if image_b64:
+			msg["image_b64"] = image_b64
+		messages.append(msg)
+	return messages

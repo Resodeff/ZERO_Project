@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Optional
 
 _DEFAULT_CHAT_MODEL = "llama3"
-_VISION_MODEL = "llava"
+_VISION_MODEL = "qwen3-vl:4b"
 _CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 def normalize_ollama_model_id(name: Optional[str]) -> str:

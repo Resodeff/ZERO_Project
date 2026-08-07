@@ -1,4 +1,6 @@
 import ollama
+import json
+import logging
 from brain.model_config import get_chat_model_id
 
 def classify_intent(prompt):
@@ -58,20 +60,26 @@ def classify_intent(prompt):
             messages=[
                 {'role': 'system', 'content': system_prompt},
                 {'role': 'user', 'content': prompt}
-            ]
+            ],
+            format="json",
+            options={"temperature": 0}
         )
 
-        decision = response['message']['content'].strip().upper()
-        decision = decision.replace(".", "").replace('"', "").strip()
-        print(f"Router quyết định: {decision}")
+        raw = response['message']['content'].strip()
+        print(f"Router raw: {raw}")
 
-        if "WEB" in decision:
-            return "WEB"
-        elif "MEMORY" in decision:
-            return "MEMORY"
+        parsed = json.loads(raw)
+        decision = str(parsed.get("type", "")).strip().upper()
+
+        if decision in VALID_INTENTS:
+            return decision
         else:
+            logging.info(f"Router lạ: {decision} => cần check var")
             return "CHAT"
 
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        logging.info(f"Router trả JSON không hợp lệ, fallback CHAT. Lỗi: {e}")
+        return "CHAT"
     except Exception as e:
-        print(f"Lỗi Router: {e}")
+        logging.warning(f"Lỗi Router: {e}")
         return "CHAT"

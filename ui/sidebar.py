@@ -13,28 +13,6 @@ def render_db_status(vector_db):
     else:
         st.sidebar.error("🔴 Cơ sở dữ liệu: ĐANG KẾT NỐI...")
 
-def render_document_uploader(vector_db):
-    st.sidebar.header("📂 Nạp kiến thức")
-    uploaded_file = st.sidebar.file_uploader("Chọn file PDF or TXT", type=["pdf", "txt"])
-
-    if uploaded_file is not None:
-        if st.sidebar.button("Học tài liệu này"):
-            with st.spinner("Đang đọc và ghi nhớ..."):
-                temp_path = f"./temp_{uploaded_file.name}"
-                with open(temp_path, "wb") as f:
-                    f.write(uploaded_file.getbuffer())
-
-                try:
-                    num_chunks = save_to_memory(vector_db, temp_path)
-                    st.sidebar.success(f"Đã học xong! Tách thành {num_chunks} mảnh ký ức")
-                except ValueError:
-                    st.sidebar.caption("Aley không đọc được file này, bạn gửi file PDF nhé!")
-                except Exception as e:
-                    st.sidebar.error(f"Lỗi: {e}")
-                finally:
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-
 def render_mic_recorder():
     st.sidebar.markdown("---")
     st.sidebar.header("🎤 Nói chuyện")
@@ -46,20 +24,13 @@ def render_mic_recorder():
         format="wav",
     )
 
-def render_image_uploader():
-    st.sidebar.markdown("---")
-    st.sidebar.header("📷 Gửi ảnh")
-    uploaded_image = st.sidebar.file_uploader("Chọn ảnh...", type=["jpg", "jpeg", "png"])
-
-    if uploaded_image:
-        st.sidebar.image(uploaded_image, caption="Ảnh bạn gửi", use_container_width=True)
-
-    return uploaded_image
-
 def render_sidebar(selected_model: str, vector_db):
+    """
+    Ghi chú: phần gửi ảnh/file đã CHUYỂN sang khung chat chính (st.chat_input
+    với accept_file=True) trong app.py, để ảnh gắn đúng với từng lượt hỏi
+    thay vì là 1 biến dùng chung dễ gây lẫn lộn giữa các lần hỏi khác nhau.
+    """
     render_model_status(selected_model)
     render_db_status(vector_db)
-    render_document_uploader(vector_db)
     audio_input = render_mic_recorder()
-    uploaded_image = render_image_uploader()
-    return audio_input, uploaded_image
+    return audio_input

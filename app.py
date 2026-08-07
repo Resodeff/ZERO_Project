@@ -119,9 +119,9 @@ for msg in st.session_state.messages:
         st.write(msg["content"])
 
 prompt_data = st.chat_input(
-    "Trò chuyện với Aley, hoặc đính kèm ảnh...",
+    "Trò chuyện với Aley, hoặc đính kèm file/hình ảnh...",
     accept_file=True,
-    file_type=["jpg", "jpeg", "png"],
+    file_type=["jpg", "jpeg", "png", "txt", "pdf"],
 )
 
 if prompt_data:
@@ -129,17 +129,49 @@ if prompt_data:
     attached_files = prompt_data["files"] if prompt_data["files"] else []
 
     image_b64 = None
-    if attached_files:
-        image_bytes = attached_files[0].getvalue()
-        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
-        if not user_text:
-            user_text = "Hãy mô tả và nhận xét về bức ảnh này giúp tôi"
+    doc_notices = []
 
-    new_msg = {"role": "user", "content": user_text}
-    if image_b64:
-        new_msg["image_b64"] = image_b64
+    for f in attached_files:
+        ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else ""
 
-    st.session_state.messages.append(new_msg)
+        if ext in ("jpg", "jpeg", "png"):
+            if image_b64 is None:
+                image_bytes = f.getvalue()
+                image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+
+        elif ext in ("pdf", "txt"):
+            temp_path = f"./temp_{f.name}"
+            with open(temp_path, "wb") as out:
+                out.write(f.getbuffer())
+            try:
+                num_chunks = save_to_memory(vector_db, temp_path)
+                doc_notices.append(
+                    f"Đã học xong **{f.name}**! Tách thành {num_chunks} mảnh ký ức."
+                )
+            except ValueError:
+                doc_notices.append(
+                    f"Aley không đọc được file **{f.name}**, bạn gửi file PDF hoặc TXT nhé!"
+                )
+            except Exception as e:
+                doc_notices.append(f"Lỗi khi học file **{f.name}**: {e}")
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+
+    if not user_text and image_b64:
+        user_text = "Hãy mô tả và nhận xét về bức ảnh này giúp tôi"
+
+    if doc_notices:
+        st.session_state.messages.append(
+            {"role": "assistant", "content": "\n\n".join(doc_notices)}
+        )
+
+    if user_text or image_b64:
+        new_msg = {"role": "user", "content": user_text}
+        if image_b64:
+            new_msg["image_b64"] = image_b64
+        st.session_state.messages.append(new_msg)
+
     st.rerun()
 
 if audio_input and audio_input["bytes"]:

@@ -1,3 +1,4 @@
+import base64
 import streamlit as st
 import logging
 from brain.hands import execute_action
@@ -68,13 +69,13 @@ def _generate_answer(chain, user_input: str, context_str: str, source_note: str)
     response_placeholder.markdown(final_answer)
     return final_answer
 
-def _finalize(user_input: str, final_answer: str):
+def _finalize(user_input: str, final_answer: str, image_b64: str | None = None):
     if not final_answer:
         return
 
     st.session_state.messages.append({"role": "assistant", "content": final_answer})
     st.session_state.messages = trim_streamlit_messages(st.session_state.messages)
-    append_chat_exchange(user_input, final_answer)
+    append_chat_exchange(user_input, final_answer, image_b64=image_b64)
 
     st.session_state.last_tts_text = final_answer
     st.session_state.current_audio_bytes = None
@@ -106,4 +107,5 @@ def process_ai_response(user_input: str, image_bytes, chain, vector_db):
 
     logging.info(f"Input: {user_input}")
     logging.info(f"Output: {final_answer}")
-    _finalize(user_input, final_answer)
+    image_b64 = base64.b64encode(image_bytes).decode("utf-8") if image_bytes else None
+    _finalize(user_input, final_answer, image_b64=image_b64)

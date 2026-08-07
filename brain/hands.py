@@ -6,6 +6,7 @@ import ollama
 import json
 import pyautogui
 import time
+import logging
 from brain.model_config import get_chat_model_id
 
 ACTIONS = {
@@ -120,7 +121,7 @@ def execute_action(user_prompt):
             except Exception as e:
                 return f"Lỗi thực thi {e}"
             
-    print(f"Lệnh phức tạp -> gọi {get_chat_model_id()}...")
+    logging.warning(f"Lệnh phức tạp -> gọi {get_chat_model_id()}...")
 
     system_prompt = """
     Extract command to JSON: {"tool": "YOUTUBE" | "WEB" | "APP", "val": "search term/url/app name"}
