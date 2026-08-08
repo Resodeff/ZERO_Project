@@ -1,5 +1,6 @@
 from brain.tools import weather_search, search_internet
 from brain.memory import search_documents
+from brain.memory_store import search_semantic_memories_by_similarity, get_profile
 from brain.chat_history import get_recent_chat_block
 
 WEATHER_KEYWORDS = ["thời tiết", "nhiệt độ", "mưa", "nắng", "weather"]
@@ -43,9 +44,21 @@ def dispatch_memory_search(vector_db, user_input: str) -> tuple[str, str]:
     except Exception as e:
         return f"Lỗi khi tra cứu tài liệu: {e}", ""
 
+    # Chỉ lấy top-5 ký ức THẬT SỰ liên quan tới câu hỏi (similarity >= 0.35),
+    # thay vì mọi ký ức có confidence >= 0.5 như trước — sẽ scale tốt hơn khi
+    # số lượng semantic memory tăng lên.
+    semantic_memories = search_semantic_memories_by_similarity(user_input, k=5, min_confidence=0.5)
+    profile_facts = get_profile()
+
     chat_block = get_recent_chat_block()
 
     parts = []
+    if profile_facts:
+        profile_lines = [f"- {f['key']}: {f['value']}" for f in profile_facts]
+        parts.append("[Hồ sơ người dùng]\n" + "\n".join(profile_lines))
+    if semantic_memories:
+        semantic_lines = [f"- {m['content']}" for m in semantic_memories]
+        parts.append("[Tri thức dài hạn đã tổng hợp]\n" + "\n".join(semantic_lines))
     if past_docs:
         parts.append("[Tài liệu đã học]\n" + "\n\n".join(past_docs))
     if chat_block.strip():
@@ -53,7 +66,7 @@ def dispatch_memory_search(vector_db, user_input: str) -> tuple[str, str]:
 
     if parts:
         context_str = "\n\n---\n\n".join(parts)
-        source_note = "\n\n(Trích xuất từ tài liệu và/hoặc hội thoại gần đây)"
+        source_note = "\n\n(Trích xuất từ ký ức dài hạn, hồ sơ cá nhân, tài liệu, và/hoặc hội thoại gần đây)"
     else:
         context_str = "Không tìm thấy trong bộ nhớ tài liệu hoặc lịch sử chat gần đây."
         source_note = ""

@@ -1,9 +1,12 @@
+import base64
 import streamlit as st
+import logging
 from brain.hands import execute_action
 from brain.router import classify_intent
 from brain.vision import analyze_image
 from brain.personality import computer
 from brain.chat_history import append_chat_exchange, trim_streamlit_messages
+from brain.memory_store import touch_activity, should_run_dream, log_episodic
 from brain.tool_dispatcher import (
     dispatch_web_search,
     dispatch_memory_search,
@@ -12,9 +15,8 @@ from brain.tool_dispatcher import (
 )
 from utils_profile import profile_code
 
-def _handle_image(user_input: str, uploaded_image) -> str:
+def _handle_image(user_input: str, image_bytes: bytes) -> str:
     with st.spinner("Aley đang nhìn ảnh..."):
-        image_bytes = uploaded_image.getvalue()
         response = analyze_image(image_bytes, user_input)
         st.write(response)
         return response
@@ -68,23 +70,47 @@ def _generate_answer(chain, user_input: str, context_str: str, source_note: str)
     response_placeholder.markdown(final_answer)
     return final_answer
 
-def _finalize(user_input: str, final_answer: str):
+def _finalize(user_input: str, final_answer: str, image_b64: str | None = None):
     if not final_answer:
         return
 
     st.session_state.messages.append({"role": "assistant", "content": final_answer})
     st.session_state.messages = trim_streamlit_messages(st.session_state.messages)
-    append_chat_exchange(user_input, final_answer)
+    append_chat_exchange(user_input, final_answer, image_b64=image_b64)
+
+    log_episodic(f"User: {user_input}\nAley: {final_answer}")
 
     st.session_state.last_tts_text = final_answer
     st.session_state.current_audio_bytes = None
     st.rerun()
 
+def _maybe_run_dream():
+    """
+    Kiểm tra xem user có vừa AFK xong không (dựa trên mốc hoạt động trước đó).
+    Nếu có, chạy Dream TRƯỚC KHI xử lý câu hỏi mới, để ký ức được tổng hợp
+    lại từ những gì đã tích lũy trong lúc "rảnh rỗi".
+    """
+    if should_run_dream():
+        with st.spinner("🌙 Aley đang sắp xếp lại ký ức..."):
+            result = run_dream_consolidation()
+            logging.info(f"Dream consolidation: {result}")
+    touch_activity()
+
+
 @profile_code
-def process_ai_response(user_input: str, uploaded_image, chain, vector_db):
+def process_ai_response(user_input: str, image_bytes, chain, vector_db):
+    """
+    image_bytes: bytes thô của ảnh gắn với ĐÚNG lượt hỏi hiện tại
+    (lấy từ tin nhắn cuối trong st.session_state.messages), hoặc None
+    nếu lượt hỏi này không kèm ảnh. Không còn phụ thuộc vào 1 biến
+    "uploaded_image" nổi dùng chung cho mọi câu hỏi như trước.
+    """
+    
+    _maybe_run_dream()
+
     with st.chat_message("assistant"):
-        if uploaded_image:
-            final_answer = _handle_image(user_input, uploaded_image)
+        if image_bytes:
+            final_answer = _handle_image(user_input, image_bytes)
         else:
             with st.spinner("Aley đang suy nghĩ..."):
                 intent = _resolve_intent(user_input)
@@ -98,4 +124,7 @@ def process_ai_response(user_input: str, uploaded_image, chain, vector_db):
                 with st.spinner("Đang soạn câu trả lời..."):
                     final_answer = _generate_answer(chain, user_input, context_str, source_note)
 
-    _finalize(user_input, final_answer)
+    logging.info(f"Input: {user_input}")
+    logging.info(f"Output: {final_answer}")
+    image_b64 = base64.b64encode(image_bytes).decode("utf-8") if image_bytes else None
+    _finalize(user_input, final_answer, image_b64=image_b64)
