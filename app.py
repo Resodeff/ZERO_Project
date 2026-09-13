@@ -2,7 +2,7 @@ import base64
 import debug_zero
 import streamlit as st
 import logging
-
+import os
 logger = debug_zero.logger
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -38,6 +38,14 @@ except RuntimeError as err:
     st.error(str(err))
     st.stop()
 
+def _password_entered():
+    if st.session_state["password_input"] == _APP_PASSWORD:
+        st.session_state.password_correct = True
+        del st.session_state["password_input"]
+    else:
+        st.session_state.password_correct = False
+        st.error("Wrong! please enter password again...")
+
 def check_password():
     if "password_correct" not in st.session_state:
         st.session_state.password_correct = False
@@ -50,14 +58,6 @@ def check_password():
         on_change=_password_entered,
     )
     return False
-
-def _password_entered():
-    if st.session_state["password_input"] == _APP_PASSWORD:
-        st.session_state.password_correct = True
-        del st.session_state["password_input"]
-    else:
-        st.session_state.password_correct = False
-        st.error("Wrong! please enter password again...")
 
 if not check_password():
     st.stop()
@@ -116,6 +116,11 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         if msg.get("image_b64"):
             st.image(base64.b64decode(msg["image_b64"]))
+        if msg.get("image_path"):
+            if os.path.exists(msg["image_path"]):
+                st.image(msg["image_path"])
+            else:
+                st.caption("⚠️ Ảnh đính kèm đã bị xóa khỏi album, không thể hiển thị lại.")
         st.write(msg["content"])
 
 prompt_data = st.chat_input(

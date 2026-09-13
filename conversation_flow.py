@@ -1,4 +1,5 @@
 import base64
+import os
 import streamlit as st
 import logging
 from brain.hands import execute_action
@@ -6,6 +7,9 @@ from brain.router import classify_intent
 from brain.vision import analyze_image
 from brain.personality import computer
 from brain.chat_history import append_chat_exchange, trim_streamlit_messages
+from brain.memory_store import touch_activity, should_run_dream, log_episodic, save_person_photo
+from brain.dream import run_dream_consolidation
+from brain.person_tagging import detect_photo_tag
 from brain.tool_dispatcher import (
     dispatch_web_search,
     dispatch_memory_search,
@@ -17,6 +21,16 @@ from utils_profile import profile_code
 def _handle_image(user_input: str, image_bytes: bytes) -> str:
     with st.spinner("Aley đang nhìn ảnh..."):
         response = analyze_image(image_bytes, user_input)
+        tag_name = detect_photo_tag(user_input)
+
+        if tag_name:
+            save_person_photo(
+                display_name=tag_name,
+                image_bytes=image_bytes,
+                source_ref="chat_tag",
+            )
+            response += f"\n\n📸 Aley đã lưu ảnh này vào album của **{tag_name}** rồi nhé."
+
         st.write(response)
         return response
 
@@ -69,17 +83,36 @@ def _generate_answer(chain, user_input: str, context_str: str, source_note: str)
     response_placeholder.markdown(final_answer)
     return final_answer
 
-def _finalize(user_input: str, final_answer: str, image_b64: str | None = None):
+def _finalize(user_input: str, final_answer: str, image_b64: str | None = None, assistant_image_path: str | None = None):
     if not final_answer:
         return
 
-    st.session_state.messages.append({"role": "assistant", "content": final_answer})
+    new_msg = {"role": "assistant", "content": final_answer}
+    if assistant_image_path:
+        new_msg["image_path"] = assistant_image_path
+
+    st.session_state.messages.append(new_msg)
     st.session_state.messages = trim_streamlit_messages(st.session_state.messages)
-    append_chat_exchange(user_input, final_answer, image_b64=image_b64)
+    append_chat_exchange(user_input, final_answer, image_b64=image_b64, assistant_image_path=assistant_image_path)
+
+    log_episodic(f"User: {user_input}\nAley: {final_answer}")
 
     st.session_state.last_tts_text = final_answer
     st.session_state.current_audio_bytes = None
     st.rerun()
+
+def _maybe_run_dream():
+    """
+    Kiểm tra xem user có vừa AFK xong không (dựa trên mốc hoạt động trước đó).
+    Nếu có, chạy Dream TRƯỚC KHI xử lý câu hỏi mới, để ký ức được tổng hợp
+    lại từ những gì đã tích lũy trong lúc "rảnh rỗi".
+    """
+    if should_run_dream():
+        with st.spinner("🌙 Aley đang sắp xếp lại ký ức..."):
+            result = run_dream_consolidation()
+            logging.info(f"Dream consolidation: {result}")
+    touch_activity()
+
 
 @profile_code
 def process_ai_response(user_input: str, image_bytes, chain, vector_db):
@@ -89,23 +122,31 @@ def process_ai_response(user_input: str, image_bytes, chain, vector_db):
     nếu lượt hỏi này không kèm ảnh. Không còn phụ thuộc vào 1 biến
     "uploaded_image" nổi dùng chung cho mọi câu hỏi như trước.
     """
+    
+    _maybe_run_dream()
+
     with st.chat_message("assistant"):
         if image_bytes:
             final_answer = _handle_image(user_input, image_bytes)
+            photo_path = None
         else:
             with st.spinner("Aley đang suy nghĩ..."):
                 intent = _resolve_intent(user_input)
 
             if "ACTION" in intent:
                 final_answer = _handle_action(user_input)
+                photo_path = None
             else:
                 with st.spinner("Đang thực hiện..."):
-                    context_str, source_note = _resolve_context(intent, user_input, vector_db)
+                    context_str, source_note, photo_path = _resolve_context(intent, user_input, vector_db)
 
                 with st.spinner("Đang soạn câu trả lời..."):
                     final_answer = _generate_answer(chain, user_input, context_str, source_note)
 
+                if photo_path and os.path.exists(photo_path):
+                    st.image(photo_path)
+
     logging.info(f"Input: {user_input}")
     logging.info(f"Output: {final_answer}")
     image_b64 = base64.b64encode(image_bytes).decode("utf-8") if image_bytes else None
-    _finalize(user_input, final_answer, image_b64=image_b64)
+    _finalize(user_input, final_answer, image_b64=image_b64, assistant_image_path=photo_path)
