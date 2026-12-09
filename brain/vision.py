@@ -32,7 +32,7 @@ def analyze_image(image_bytes, user_prompt):
 			messages = [
 				{
 					'role': 'system',
-					'content': f"""{computer}
+					'content': f"""
 								YOU ARE ANSWERING BASED ON A TEXT DESCRIPTION OF AN IMAGE (you do not see the image directly):
 								1. Use ONLY the content in the "Mô tả hình ảnh" (Image description) field of the user's message as your SOLE source of truth. Do not guess or add details that are not present in the description.
 								2. If the description does not contain enough information to answer the question (e.g. asking about a specific count, text, or color the description doesn't mention), clearly say the description doesn't show that — DO NOT make anything up.

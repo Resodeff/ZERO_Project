@@ -2,11 +2,17 @@ import sqlite3
 import time
 import json
 import hashlib
+import os
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any, List, Optional, Dict
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# Cho phép test override qua biến môi trường ZERO_DATA_DIR để KHÔNG đụng vào
+# dữ liệu thật khi chạy Playwright test (mặc định vẫn như cũ nếu không set).
+_DATA_DIR = Path(os.getenv("ZERO_DATA_DIR", str(Path(__file__).resolve().parent.parent / "data")))
 MEMORY_DB_PATH = _DATA_DIR / "long_term_memory.sqlite3"
+PERSON_PHOTOS_DIR = _DATA_DIR / "person_photos"
 
 # Nhàn rỗi >= ngưỡng này (giây) -> coi là user "vừa AFK xong", chạy Dream
 # trước khi xử lý câu hỏi mới. Mặc định 15 phút, có thể chỉnh theo nhu cầu.
@@ -91,6 +97,20 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS activity_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             last_activity_ts REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS person_photos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_key TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            caption TEXT,
+            source_ref TEXT,
+            ts REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
         )
         """
     )
@@ -770,6 +790,230 @@ def count_total_episodic() -> int:
     finally:
         conn.close()
     return row[0] if row else 0
+
+# ==================== PERSON PHOTOS (Album gắn ảnh với tên người) ====================
+
+def _clear_chat_history_reference(file_path: str) -> None:
+    """Sau khi 1 file ảnh bị xóa khỏi đĩa, dọn luôn tham chiếu cũ trong
+    chat_history.sqlite3 (nếu có) để tránh hiện cảnh báo "ảnh đã bị xóa"
+    tồn đọng mãi trong lịch sử chat. Lazy import để giữ memory_store.py
+    không phụ thuộc cứng vào chat_history.py (2 hệ thống lưu trữ độc lập)."""
+    try:
+        from brain.chat_history import clear_assistant_image_path
+        clear_assistant_image_path(file_path)
+    except Exception as e:
+        print(f"⚠️ Không dọn được tham chiếu ảnh cũ trong chat_history: {e}")
+
+# Số ảnh tối đa giữ lại cho MỖI người. Khi vượt, xóa ảnh CŨ NHẤT trước —
+# xóa cả file trên đĩa lẫn dòng trong DB (không cần tombstone, vì đây là
+# dọn dẹp tự động theo dung lượng, không phải Hard Forget do người dùng yêu cầu).
+MAX_PHOTOS_PER_PERSON = 20
+
+def _normalize_person_key(name: str) -> str:
+    """Chuẩn hóa tên để so khớp không phân biệt hoa/thường, có/không dấu.
+    Vd: "Nguyễn Văn A" và "nguyen van a" đều cho cùng 1 key."""
+    text = name.strip().lower()
+    nfkd = unicodedata.normalize("NFD", text)
+    return "".join(c for c in nfkd if unicodedata.category(c) != "Mn")
+
+def _trim_person_photos(person_key: str, cap: Optional[int] = None) -> int:
+    """Giữ lại `cap` ảnh MỚI NHẤT của 1 người, xóa phần còn lại (cũ hơn) —
+    cả file trên đĩa lẫn dòng trong DB. Trả về số ảnh đã xóa."""
+    if cap is None:
+        cap = MAX_PHOTOS_PER_PERSON
+
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, file_path FROM person_photos WHERE person_key = ? AND status = 'active' ORDER BY ts DESC",
+            (person_key,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if len(rows) <= cap:
+        return 0
+
+    to_delete = rows[cap:]  # đã sort DESC theo ts -> phần dư ra là ảnh CŨ NHẤT
+    ids_to_delete = [r[0] for r in to_delete]
+
+    conn = _connect()
+    try:
+        qmarks = ",".join("?" for _ in ids_to_delete)
+        conn.execute(f"DELETE FROM person_photos WHERE id IN ({qmarks})", ids_to_delete)
+        conn.commit()
+    finally:
+        conn.close()
+
+    for _, file_path in to_delete:
+        try:
+            Path(file_path).unlink(missing_ok=True)
+        except Exception as e:
+            print(f"⚠️ Không xóa được file ảnh cũ {file_path}: {e}")
+        _clear_chat_history_reference(file_path)
+
+    return len(ids_to_delete)
+
+def save_person_photo(
+    display_name: str,
+    image_bytes: bytes,
+    original_filename: str = "photo.jpg",
+    caption: Optional[str] = None,
+    source_ref: Optional[str] = None,
+) -> str:
+    """
+    Lưu 1 ảnh vào album của 1 người: file ảnh lưu trên đĩa (không lưu base64
+    trong DB), DB chỉ giữ đường dẫn. Mỗi người giữ NHIỀU ảnh theo thời gian
+    (không ghi đè) — trả về đường dẫn file vừa lưu.
+    """
+    person_key = _normalize_person_key(display_name)
+    person_dir = PERSON_PHOTOS_DIR / person_key
+    person_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = Path(original_filename).suffix or ".jpg"
+    filename = f"{int(time.time() * 1000)}{ext}"
+    file_path = person_dir / filename
+    file_path.write_bytes(image_bytes)
+
+    now = time.time()
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO person_photos
+                (person_key, display_name, file_path, caption, source_ref, ts, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'active')
+            """,
+            (person_key, display_name, str(file_path), caption, source_ref, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _trim_person_photos(person_key)
+
+    return str(file_path)
+
+def get_person_photos(query_name: str, limit: int = 5) -> List[Dict[str, Any]]:
+    """Lấy album ảnh của 1 người theo tên (mới nhất trước)."""
+    person_key = _normalize_person_key(query_name)
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, person_key, display_name, file_path, caption, ts
+            FROM person_photos
+            WHERE person_key = ? AND status = 'active'
+            ORDER BY ts DESC LIMIT ?
+            """,
+            (person_key, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {"id": r[0], "person_key": r[1], "display_name": r[2], "file_path": r[3], "caption": r[4], "ts": r[5]}
+        for r in rows
+    ]
+
+def list_known_people() -> List[str]:
+    """Danh sách tên (display_name mới nhất) của tất cả người đã có ảnh trong album."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT person_key, display_name FROM person_photos
+            WHERE status = 'active' ORDER BY ts DESC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    seen = set()
+    names = []
+    for person_key, display_name in rows:
+        if person_key not in seen:
+            seen.add(person_key)
+            names.append(display_name)
+    return names
+
+def find_mentioned_person(user_input: str) -> Optional[str]:
+    """
+    Quét user_input xem có nhắc tới tên người nào ĐÃ có ảnh trong album không
+    (so khớp nguyên từ, không phân biệt hoa/thường/dấu). Dùng khi user hỏi
+    kiểu "ABC đẹp không" để tự động đính kèm ảnh của ABC vào câu trả lời.
+    """
+    normalized_input = _normalize_person_key(user_input)
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT person_key, display_name FROM person_photos WHERE status = 'active'"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    for person_key, display_name in rows:
+        if person_key and re.search(rf"\b{re.escape(person_key)}\b", normalized_input):
+            return display_name
+    return None
+
+def delete_person_photo(photo_id: int) -> bool:
+    """
+    Xóa vĩnh viễn 1 ảnh cụ thể (file trên đĩa + dòng trong DB). Không cần
+    tombstone: ảnh chỉ được thêm qua tag thủ công (không bị Dream tự tái
+    tạo lại như semantic memory), nên không có rủi ro "hồi sinh" cần chặn.
+    """
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT file_path FROM person_photos WHERE id = ?", (photo_id,)).fetchone()
+        if not row:
+            return False
+        file_path = row[0]
+        conn.execute("DELETE FROM person_photos WHERE id = ?", (photo_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    try:
+        Path(file_path).unlink(missing_ok=True)
+    except Exception as e:
+        print(f"⚠️ Không xóa được file ảnh {file_path}: {e}")
+    _clear_chat_history_reference(file_path)
+
+    return True
+
+def hard_forget_person_photos(person_name: str, reason: str = "") -> int:
+    """
+    Hard Forget TOÀN BỘ album của 1 người — xóa vĩnh viễn cả file trên đĩa
+    lẫn dòng trong DB (khác với episodic/semantic memory: ảnh là dữ liệu
+    nhạy cảm hơn, giữ lại file sau khi user yêu cầu quên là không hợp lý,
+    nên không dùng cơ chế soft-tombstone ở đây). Trả về số ảnh đã xóa.
+    """
+    person_key = _normalize_person_key(person_name)
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, file_path FROM person_photos WHERE person_key = ? AND status = 'active'",
+            (person_key,),
+        ).fetchall()
+        if not rows:
+            return 0
+        conn.execute("DELETE FROM person_photos WHERE person_key = ?", (person_key,))
+        conn.execute(
+            "INSERT INTO tombstones (target_type, target_content_hash, reason, deleted_at) VALUES (?, ?, ?, ?)",
+            ("person_photos", _content_hash(person_key), reason, time.time()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    for _, file_path in rows:
+        try:
+            Path(file_path).unlink(missing_ok=True)
+        except Exception as e:
+            print(f"⚠️ Không xóa được file ảnh {file_path}: {e}")
+        _clear_chat_history_reference(file_path)
+
+    return len(rows)
+
 
 # ==================== IDLE / DREAM TRIGGER ====================
 

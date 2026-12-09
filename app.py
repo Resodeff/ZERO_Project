@@ -1,8 +1,9 @@
 import base64
+import os
 import debug_zero
 import streamlit as st
 import logging
-import os
+
 logger = debug_zero.logger
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -14,6 +15,7 @@ from db_helper import init_chroma_vector_db
 from brain.core import load_brain, OllamaStartupError, OLLAMA_STARTUP_HINT_VI
 from brain.app_secrets import require_app_password
 from brain.chat_history import trim_streamlit_messages, load_ui_messages
+from brain.memory import save_to_memory
 from brain.speeach import speech_to_text
 from brain.model_config import get_chat_model_id
 
@@ -38,14 +40,6 @@ except RuntimeError as err:
     st.error(str(err))
     st.stop()
 
-def _password_entered():
-    if st.session_state["password_input"] == _APP_PASSWORD:
-        st.session_state.password_correct = True
-        del st.session_state["password_input"]
-    else:
-        st.session_state.password_correct = False
-        st.error("Wrong! please enter password again...")
-
 def check_password():
     if "password_correct" not in st.session_state:
         st.session_state.password_correct = False
@@ -58,6 +52,14 @@ def check_password():
         on_change=_password_entered,
     )
     return False
+
+def _password_entered():
+    if st.session_state["password_input"] == _APP_PASSWORD:
+        st.session_state.password_correct = True
+        del st.session_state["password_input"]
+    else:
+        st.session_state.password_correct = False
+        st.error("Wrong! please enter password again...")
 
 if not check_password():
     st.stop()
@@ -116,11 +118,15 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         if msg.get("image_b64"):
             st.image(base64.b64decode(msg["image_b64"]))
-        if msg.get("image_path"):
-            if os.path.exists(msg["image_path"]):
-                st.image(msg["image_path"])
-            else:
-                st.caption("⚠️ Ảnh đính kèm đã bị xóa khỏi album, không thể hiển thị lại.")
+        if msg.get("image_paths"):
+            existing_paths = [p for p in msg["image_paths"] if os.path.exists(p)]
+            if existing_paths:
+                cols = st.columns(min(len(existing_paths), 4))
+                for i, p in enumerate(existing_paths):
+                    with cols[i % 4]:
+                        st.image(p, width=150)
+            if len(existing_paths) < len(msg["image_paths"]):
+                st.caption("⚠️ Một số ảnh đính kèm đã bị xóa khỏi album, không thể hiển thị lại.")
         st.write(msg["content"])
 
 prompt_data = st.chat_input(

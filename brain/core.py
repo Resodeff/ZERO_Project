@@ -8,10 +8,8 @@ OLLAMA_STARTUP_HINT_VI = (
 	"Vui lòng bật Ollama và chạy `ollama pull <tên_model>`."
 )
 
-
 class OllamaStartupError(Exception):
 	"""Ollama không chạy, không gọi được API, hoặc model chat chưa được pull."""
-
 
 def _installed_model_names(list_response) -> list[str]:
 	if list_response is None:
@@ -30,7 +28,6 @@ def _installed_model_names(list_response) -> list[str]:
 			out.append(name)
 	return out
 
-
 def _model_is_installed(requested: str, installed: list[str]) -> bool:
 	req = requested.lower().strip()
 	if not req:
@@ -40,7 +37,6 @@ def _model_is_installed(requested: str, installed: list[str]) -> bool:
 		if nl == req or nl.startswith(req + ":"):
 			return True
 	return False
-
 
 def verify_ollama_and_model(model_id: str) -> None:
 	"""Gọi API Ollama; nếu không có daemon hoặc thiếu model thì raise OllamaStartupError."""
@@ -61,7 +57,6 @@ def verify_ollama_and_model(model_id: str) -> None:
 		)
 		logging.warning(msg)
 		raise OllamaStartupError(msg)
-
 
 def load_brain(model_name=None):
 	if model_name is None:

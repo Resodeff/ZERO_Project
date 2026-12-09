@@ -1,21 +1,29 @@
 import flet as ft
 import asyncio
+import base64
+import logging
 import speech_recognition as sr
-import edge_tts
+import sys
 from langdetect import detect
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 import os
-
 from brain.hands import execute_action
 from brain.router import classify_intent
 from brain.tools import search_internet
 from brain.vision import analyze_image
-from brain.core import load_brain
+from brain.core import load_brain, OllamaStartupError, OLLAMA_STARTUP_HINT_VI
 from brain.personality import computer
-from brain.memory import load_memory, save_to_memory, search_memory, save_history_to_memory
+from brain.memory import load_document_vector_store, save_to_memory, search_documents
+from brain.chat_history import append_chat_exchange, get_recent_chat_block
+from brain.app_secrets import require_app_password
+from brain.tts_edge import generate_edge_audio_to_path, tts_text_is_valid
 
-SECRET_PASSWORD = "123"
+try:
+	_APP_PASSWORD = require_app_password()
+except RuntimeError as err:
+	print(str(err), file=sys.stderr)
+	sys.exit(1)
 
 # --- HELPER FUNCTIONS ---
 def detect_language(text):
@@ -24,13 +32,6 @@ def detect_language(text):
         return "vi" if lang == "vi" else "en"
     except:
         return "vi"
-
-async def generate_edge_audio(text, lang_code):
-    voice = 'vi-VN-NamMinhNeural' if lang_code == 'vi' else 'en-US-ChristopherNeural'
-    communicate = edge_tts.Communicate(text, voice)
-    temp_filename = "temp_audio_edge.mp3"
-    await communicate.save(temp_filename)
-    return temp_filename
 
 def speech_to_text_mic():
     r = sr.Recognizer()
@@ -51,12 +52,37 @@ async def main(page: ft.Page):
     page.padding = 0
     
     # --- GLOBAL STATE ---
+    try:
+        llm = load_brain()
+    except OllamaStartupError as err:
+        page.add(
+            ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Icon(ft.icons.ERROR_OUTLINE, size=48, color=ft.colors.RED_400),
+                        ft.Text(OLLAMA_STARTUP_HINT_VI, size=15, text_align=ft.TextAlign.CENTER),
+                        ft.Text(str(err), size=12, color=ft.colors.GREY_500, text_align=ft.TextAlign.CENTER),
+                    ],
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    tight=True,
+                ),
+                alignment=ft.alignment.center,
+                expand=True,
+            )
+        )
+        return
+
     state = {
-        "llm": load_brain(),
-        "memory_db": load_memory(),
+        "llm": llm,
+        "_vector_db": None,
         "pending_image_path": None, # Đường dẫn ảnh đang chờ gửi
         "pending_image_bytes": None
     }
+
+    def get_vector_db():
+        if state["_vector_db"] is None:
+            state["_vector_db"] = load_document_vector_store()
+        return state["_vector_db"]
 
     prompt_template = ChatPromptTemplate.from_messages([
         ("system", "{system_prompt}"),
@@ -77,6 +103,33 @@ async def main(page: ft.Page):
     # 2. Audio Player (Ẩn)
     audio_player = ft.Audio(src="start_sound.mp3", autoplay=True)
     page.overlay.append(audio_player)
+
+    async def play_edge_tts_ui(text: str, lang_code: str) -> None:
+        if not tts_text_is_valid(text):
+            return
+        path = None
+        try:
+            path = await generate_edge_audio_to_path(str(text).strip(), lang_code)
+            with open(path, "rb") as f:
+                data = f.read()
+            if len(data) < 64:
+                raise ValueError("TTS output too small")
+            audio_player.src = "data:audio/mp3;base64," + base64.b64encode(data).decode("ascii")
+            audio_player.update()
+            audio_player.play()
+        except Exception as e:
+            logging.exception("Flet Edge TTS failed: %s", e)
+            try:
+                page.open(ft.SnackBar(content=ft.Text("Không thể phát âm thanh")))
+            except Exception:
+                pass
+        finally:
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        await page.update_async()
 
     # --- CHAT BUBBLE FACTORY ---
     def create_user_bubble(text, image_path=None):
@@ -187,19 +240,9 @@ async def main(page: ft.Page):
                     bubble_container.content = ft.Markdown(final_answer)
                     await page.update_async()
 
-                    # 3. [MỚI] Phát âm thanh ngay tại đây luôn!
-                    try:
-                        # Actions thường trả về tiếng Việt nên fix cứng "vi" luôn cho nhanh
-                        audio_src = await generate_edge_audio(final_answer, "vi") 
-                        audio_player.src = audio_src
-                        audio_player.update()
-                        audio_player.play()
-                    except Exception as e:
-                        print(f"Lỗi audio action: {e}")
+                    await play_edge_tts_ui(final_answer, "vi")
 
-                    # 4. Lưu vào lịch sử để Bot nhớ là mình vừa làm gì
-                    save_history_to_memory(state["memory_db"], f"User: {user_input}")
-                    save_history_to_memory(state["memory_db"], f"System Action: {final_answer}")
+                    append_chat_exchange(user_input, final_answer)
 
                     return # Giờ return mới an toàn
 
@@ -213,12 +256,19 @@ async def main(page: ft.Page):
                 elif intent == "MEMORY":
                     status_txt.value = "🧠 Đang lục lại ký ức..."
                     await page.update_async()
-                    past_memories = search_memory(state["memory_db"], user_input)
-                    if past_memories:
-                        context_str = "\n\n".join(past_memories)
-                        source_note = "\n\n*(Nguồn: Ký ức)*"
+                    vs = get_vector_db()
+                    past_docs = search_documents(vs, user_input)
+                    chat_block = get_recent_chat_block()
+                    parts = []
+                    if past_docs:
+                        parts.append("[Tài liệu đã học]\n" + "\n\n".join(past_docs))
+                    if chat_block.strip():
+                        parts.append("[Hội thoại gần đây]\n" + chat_block)
+                    if parts:
+                        context_str = "\n\n---\n\n".join(parts)
+                        source_note = "\n\n*(Nguồn: tài liệu / hội thoại)*"
                     else:
-                        context_str = "Không có ký ức liên quan."
+                        context_str = "Không có ký ức tài liệu hoặc hội thoại gần đây."
                 else:
                     status_txt.value = "💬 Đang soạn câu trả lời..."
                     await page.update_async()
@@ -250,15 +300,8 @@ async def main(page: ft.Page):
 
             # --- SAVE & AUDIO ---
             if final_answer:
-                save_history_to_memory(state["memory_db"], f"User: {user_input}")
-                save_history_to_memory(state["memory_db"], f"Ai: {final_answer}")
-
-                try:
-                    lang = detect_language(final_answer)
-                    audio_src = await generate_edge_audio(final_answer, lang)
-                    audio_player.src = audio_src
-                    audio_player.update()
-                except: pass
+                append_chat_exchange(user_input, final_answer)
+                await play_edge_tts_ui(final_answer, detect_language(final_answer))
 
         except Exception as e:
             spinner.visible = False
@@ -317,7 +360,7 @@ async def main(page: ft.Page):
             await page.update_async()
 
             try:
-                num_chunks = save_to_memory(state["memory_db"], file.path)
+                num_chunks = save_to_memory(get_vector_db(), file.path)
                 chat_list.controls.append(
                     ft.Container(
                         content=ft.Text(f"✅ Đã học xong! ({num_chunks} phân đoạn)", color="green"),
@@ -388,7 +431,7 @@ async def main(page: ft.Page):
     # --- LOGIN ---
     pwd_input = ft.TextField(password=True, text_align="center", width=200, border_radius=20)
     async def check_login(e):
-        if pwd_input.value == SECRET_PASSWORD:
+        if pwd_input.value == _APP_PASSWORD:
             page.clean()
             page.add(main_layout)
             chat_list.controls.append(ft.Text("✨ ZERO đã sẵn sàng phục vụ!", color="orange", italic=True, text_align="center"))

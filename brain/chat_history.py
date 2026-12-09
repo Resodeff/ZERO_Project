@@ -1,9 +1,13 @@
 import sqlite3
 import time
+import os
+import json
 from pathlib import Path
 from typing import Any, List, Optional
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# Cho phép test override qua biến môi trường ZERO_DATA_DIR để KHÔNG đụng vào
+# dữ liệu thật khi chạy Playwright test (mặc định vẫn như cũ nếu không set).
+_DATA_DIR = Path(os.getenv("ZERO_DATA_DIR", str(Path(__file__).resolve().parent.parent / "data")))
 CHAT_DB_PATH = _DATA_DIR / "chat_history.sqlite3"
 
 # Tổng số dòng tin nhắn (user + assistant) tối đa trong DB
@@ -29,6 +33,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 	if "image_b64" not in existing_cols:
 		conn.execute("ALTER TABLE messages ADD COLUMN image_b64 TEXT")
 		conn.commit()
+	if "assistant_image_path" not in existing_cols:
+		conn.execute("ALTER TABLE messages ADD COLUMN assistant_image_path TEXT")
+		conn.commit()
 
 def _trim_to_cap(conn: sqlite3.Connection, cap: int) -> None:
 	row = conn.execute("SELECT COUNT(*) FROM messages").fetchone()
@@ -46,13 +53,17 @@ def _trim_to_cap(conn: sqlite3.Connection, cap: int) -> None:
 	)
 	conn.commit()
 
-def append_chat_exchange(user_text: str, assistant_text: str, image_b64: Optional[str] = None) -> None:
+def append_chat_exchange(user_text: str, assistant_text: str, image_b64: Optional[str] = None, assistant_image_paths: Optional[List[str]] = None) -> None:
 	"""Ghi một lượt user + assistant, sau đó cắt bớt tin cũ nhất nếu vượt cap.
-	image_b64: ảnh (nếu có) gắn với lượt hỏi của user, để khi F5/load lại
-	trang, ảnh vẫn hiển thị đúng thay vì chỉ còn lại phần chữ.
+	image_b64: ảnh (nếu có) gắn với lượt hỏi của user.
+	assistant_image_paths: DANH SÁCH đường dẫn ảnh (nếu có) Aley đính kèm khi
+	trả lời (vd: cả album của 1 người, không chỉ 1 ảnh) — lưu dạng JSON trong
+	cùng cột assistant_image_path cũ. Để khi F5/load lại trang, ảnh vẫn hiển
+	thị đúng thay vì chỉ còn lại phần chữ.
 	"""
 	_DATA_DIR.mkdir(parents=True, exist_ok=True)
 	now = time.time()
+	encoded_paths = json.dumps(assistant_image_paths) if assistant_image_paths else None
 	conn = sqlite3.connect(str(CHAT_DB_PATH))
 	try:
 		_ensure_schema(conn)
@@ -61,8 +72,8 @@ def append_chat_exchange(user_text: str, assistant_text: str, image_b64: Optiona
 			("user", user_text, now, image_b64),
 		)
 		conn.execute(
-			"INSERT INTO messages (role, content, ts, image_b64) VALUES (?, ?, ?, ?)",
-			("assistant", assistant_text, now, None),
+			"INSERT INTO messages (role, content, ts, image_b64, assistant_image_path) VALUES (?, ?, ?, ?, ?)",
+			("assistant", assistant_text, now, None, encoded_paths),
 		)
 		conn.commit()
 		_trim_to_cap(conn, MAX_STORED_MESSAGES)
@@ -107,6 +118,21 @@ def trim_streamlit_messages(messages: List[Any]) -> List[Any]:
 		return [greeting] + tail
 	return list(rest[-MAX_UI_MESSAGES:])
 
+def _parse_stored_photo_paths(raw: Optional[str]) -> List[str]:
+	"""Đọc giá trị cột assistant_image_path, tương thích cả 2 định dạng:
+	- Dữ liệu CŨ: 1 chuỗi đường dẫn đơn (trước khi hỗ trợ nhiều ảnh/album)
+	- Dữ liệu MỚI: chuỗi JSON list nhiều đường dẫn
+	Luôn trả về list (rỗng nếu raw là None/rỗng)."""
+	if not raw:
+		return []
+	try:
+		parsed = json.loads(raw)
+		if isinstance(parsed, list):
+			return parsed
+		return [raw]
+	except (json.JSONDecodeError, TypeError):
+		return [raw]
+
 #load lịch sử tin nhắn
 def load_ui_messages() -> List[dict]:
 	"""Lấy toàn bộ lịch sử tin nhắn từ DB để nạp vào giao diện Streamlit khi khởi động"""
@@ -118,7 +144,7 @@ def load_ui_messages() -> List[dict]:
 		# Lấy tối đa số lượng tin nhắn hiển thị trên UI
 		rows = conn.execute(
 			"""
-			SELECT role, content, image_b64 FROM messages
+			SELECT role, content, image_b64, assistant_image_path FROM messages
 			ORDER BY id DESC LIMIT ?
 			""",
 			(MAX_UI_MESSAGES,),
@@ -128,9 +154,45 @@ def load_ui_messages() -> List[dict]:
 
 	rows = list(reversed(rows))
 	messages = []
-	for role, content, image_b64 in rows:
+	for role, content, image_b64, assistant_image_path in rows:
 		msg = {"role": role, "content": content}
 		if image_b64:
 			msg["image_b64"] = image_b64
+		photo_paths = _parse_stored_photo_paths(assistant_image_path)
+		if photo_paths:
+			msg["image_paths"] = photo_paths
 		messages.append(msg)
 	return messages
+
+def clear_assistant_image_path(file_path: str) -> int:
+	"""Xóa THAM CHIẾU tới 1 file ảnh cụ thể khỏi lịch sử chat (không xóa cả
+	dòng tin nhắn/nội dung chữ) — gọi ngay sau khi 1 ảnh bị xóa khỏi album
+	(Management Panel hoặc tự động do cap). Nếu tin nhắn có NHIỀU ảnh (cả
+	album), chỉ gỡ đúng ảnh vừa bị xóa, GIỮ NGUYÊN các ảnh còn lại trong
+	cùng tin nhắn đó. Trả về số dòng tin nhắn bị ảnh hưởng."""
+	if not CHAT_DB_PATH.exists():
+		return 0
+	conn = sqlite3.connect(str(CHAT_DB_PATH))
+	try:
+		_ensure_schema(conn)
+		rows = conn.execute(
+			"SELECT id, assistant_image_path FROM messages WHERE assistant_image_path IS NOT NULL"
+		).fetchall()
+
+		updated = 0
+		for row_id, raw in rows:
+			paths = _parse_stored_photo_paths(raw)
+			if file_path not in paths:
+				continue
+			remaining = [p for p in paths if p != file_path]
+			new_value = json.dumps(remaining) if remaining else None
+			conn.execute(
+				"UPDATE messages SET assistant_image_path = ? WHERE id = ?",
+				(new_value, row_id),
+			)
+			updated += 1
+
+		conn.commit()
+		return updated
+	finally:
+		conn.close()

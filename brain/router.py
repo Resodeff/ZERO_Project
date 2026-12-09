@@ -54,7 +54,11 @@ def classify_intent(prompt):
     Strict JSON Schema:
     {"type": "WEB"} or {"type": "MEMORY"} or {"type": "CHAT"}
     """
+
     try:
+
+        VALID_INTENTS = {"WEB", "MEMORY", "CHAT"}        
+
         response = ollama.chat(
             model=get_chat_model_id(),
             messages=[

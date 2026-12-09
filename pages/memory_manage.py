@@ -16,6 +16,12 @@ from brain.memory_store import (
     update_scope,
     update_confidence,
     edit_semantic_content,
+    list_known_people,
+    get_person_photos,
+    delete_person_photo,
+    hard_forget_person_photos,
+    save_person_photo,
+    MAX_PHOTOS_PER_PERSON,
 )
 from brain.dream import run_dream_consolidation
 
@@ -76,8 +82,8 @@ with col5:
 
 st.divider()
 
-tab_profile, tab_semantic, tab_add, tab_superseded, tab_tombstone = st.tabs(
-    ["👤 Hồ sơ người dùng", "🧩 Tri thức dài hạn", "➕ Thêm ký ức thủ công", "📜 Đã lỗi thời", "🪦 Nhật ký đã xóa"]
+tab_profile, tab_semantic, tab_photos, tab_add, tab_superseded, tab_tombstone = st.tabs(
+    ["👤 Hồ sơ người dùng", "🧩 Tri thức dài hạn", "🖼️ Album ảnh", "➕ Thêm ký ức thủ công", "📜 Đã lỗi thời", "🪦 Nhật ký đã xóa"]
 )
 
 # ---------------- Tab 1: Hồ sơ người dùng ----------------
@@ -178,6 +184,85 @@ with tab_semantic:
                     st.rerun()
                 if cc2.button("❌ Hủy", key=f"confirm_no_sem_{mem['id']}"):
                     st.session_state.pop(f"confirm_forget_sem_{mem['id']}", None)
+                    st.rerun()
+
+# ---------------- Tab: Album ảnh ----------------
+
+with tab_photos:
+    known_people = list_known_people()
+ 
+    with st.expander("➕ Thêm ảnh vào album", expanded=not known_people):
+        target_mode = st.radio(
+            "Người này là", ["Người đã có trong album", "Người mới"],
+            horizontal=True, key="photo_add_mode",
+        )
+        if target_mode == "Người đã có trong album" and known_people:
+            person_name = st.selectbox("Chọn người", known_people, key="photo_add_existing")
+        else:
+            person_name = st.text_input("Tên người (mới)", key="photo_add_new_name")
+ 
+        uploaded_files = st.file_uploader(
+            "Chọn ảnh (có thể chọn nhiều cùng lúc)",
+            type=["jpg", "jpeg", "png"],
+            accept_multiple_files=True,
+            key="photo_add_uploader",
+        )
+        caption = st.text_input("Ghi chú (tùy chọn)", key="photo_add_caption")
+ 
+        if st.button("💾 Lưu vào album", key="photo_add_submit"):
+            if not person_name or not person_name.strip():
+                st.warning("Cần nhập/chọn tên người.")
+            elif not uploaded_files:
+                st.warning("Cần chọn ít nhất 1 ảnh.")
+            else:
+                for f in uploaded_files:
+                    save_person_photo(
+                        display_name=person_name.strip(),
+                        image_bytes=f.getvalue(),
+                        original_filename=f.name,  # giữ đúng đuôi gốc (.png, .jpg...)
+                        caption=caption.strip() or None,
+                        source_ref="manual:panel",
+                    )
+                st.success(f"Đã thêm {len(uploaded_files)} ảnh vào album của {person_name.strip()}.")
+                st.rerun()
+ 
+    st.divider()
+ 
+    if not known_people:
+        st.info("Chưa có ai được lưu ảnh. Dùng form phía trên, hoặc gửi ảnh kèm câu 'đây là ảnh của <tên>' trong chat.")
+    for person_name in known_people:
+        photos = get_person_photos(person_name, limit=MAX_PHOTOS_PER_PERSON)
+        with st.expander(f"👤 **{person_name}** — {len(photos)} ảnh"):
+            if not photos:
+                st.caption("Album trống (có thể vừa bị xóa).")
+            else:
+                cols = st.columns(4)
+                for i, photo in enumerate(photos):
+                    with cols[i % 4]:
+                        try:
+                            st.image(photo["file_path"], use_container_width=True)
+                        except Exception:
+                            st.caption("⚠️ Không đọc được file ảnh (có thể đã bị xóa/di chuyển)")
+                        st.caption(_fmt_ts(photo["ts"]))
+                        if st.button("🗑️ Xóa ảnh này", key=f"del_photo_{photo['id']}", use_container_width=True):
+                            delete_person_photo(photo["id"])
+                            st.success("Đã xóa ảnh.")
+                            st.rerun()
+ 
+            st.divider()
+            if st.button(f"🗑️ Xóa TOÀN BỘ album của {person_name}", key=f"del_album_{person_name}", type="primary"):
+                st.session_state[f"confirm_del_album_{person_name}"] = True
+ 
+            if st.session_state.get(f"confirm_del_album_{person_name}"):
+                st.error(f"Hành động này xóa VĨNH VIỄN toàn bộ ảnh của {person_name} (cả file trên đĩa). Chắc chắn?")
+                cc1, cc2 = st.columns(2)
+                if cc1.button("✅ Xác nhận xóa album", key=f"confirm_yes_album_{person_name}"):
+                    count = hard_forget_person_photos(person_name, reason="Xóa thủ công từ Management Panel")
+                    st.session_state.pop(f"confirm_del_album_{person_name}", None)
+                    st.success(f"Đã xóa {count} ảnh của {person_name}.")
+                    st.rerun()
+                if cc2.button("❌ Hủy", key=f"confirm_no_album_{person_name}"):
+                    st.session_state.pop(f"confirm_del_album_{person_name}", None)
                     st.rerun()
 
 # ---------------- Tab 3: Thêm ký ức thủ công ----------------
